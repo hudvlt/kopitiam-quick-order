@@ -1,0 +1,7 @@
+.env
+node_modules/
+*.log
+coverage/
+android/
+ios/
+.DS_Store

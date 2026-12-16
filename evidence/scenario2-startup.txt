@@ -1,0 +1,20 @@
+== Scénario 2 : base volontairement lente (25 s)
+Wed Dec 16 13:59:49 +08 2026
+
+== T+10s : la base démarre, l'API ne doit PAS encore tourner
+NAME                             IMAGE                COMMAND                  SERVICE   CREATED         STATUS                            PORTS
+kopitiam-quick-order-backend-1   kopitiam-api:local   "docker-entrypoint.s…"   backend   7 seconds ago   Created                           
+kopitiam-quick-order-db-1        postgres:16-alpine   "docker-entrypoint.s…"   db        7 seconds ago   Up 7 seconds (health: starting)   5432/tcp
+-- logs db :
+
+== T+40s : la base est healthy, l'API a démarré ensuite
+NAME                             IMAGE                COMMAND                  SERVICE   CREATED          STATUS                    PORTS
+kopitiam-quick-order-backend-1   kopitiam-api:local   "docker-entrypoint.s…"   backend   37 seconds ago   Up 6 seconds (healthy)    0.0.0.0:3000->3000/tcp, [::]:3000->3000/tcp
+kopitiam-quick-order-db-1        postgres:16-alpine   "docker-entrypoint.s…"   db        37 seconds ago   Up 37 seconds (healthy)   5432/tcp
+-- logs backend :
+backend-1  | Database is ready
+backend-1  | API listening on port 3000
+-- nombre de redémarrages du backend (0 = pas de boucle de crash) :
+0
+-- health :
+{"status":"ok"}

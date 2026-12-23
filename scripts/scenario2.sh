@@ -21,7 +21,7 @@ docker compose ps -a
 echo "-- logs backend :"
 docker compose logs backend --tail=10
 echo "-- nombre de redémarrages du backend (0 = pas de boucle de crash) :"
-docker inspect -f '{{.RestartCount}}' kopitiam-quick-order-backend-1
+docker inspect -f '{{.RestartCount}}' "$(docker compose ps -a -q backend)"
 echo "-- health :"
 curl -s http://localhost:3000/health
 echo

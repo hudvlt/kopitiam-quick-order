@@ -1,3 +1,7 @@
+# Fixed project name: container, network and volume names stay the same
+# whatever folder the repository is cloned into.
+name: kopitiam-quick-order
+
 services:
   db:
     image: postgres:16-alpine
@@ -9,7 +13,8 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     networks:
-      - appnet
+      - internal
+    # No "ports:" on purpose: the database is reachable only from the backend.
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -34,17 +39,23 @@ services:
       db:
         condition: service_healthy
     networks:
-      - appnet
+      - internal
+      - edge
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:$${API_PORT}/health || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://localhost:$${API_PORT}/health > /dev/null || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 10s
 
 networks:
-  appnet:
-    driver: bridge
+  # internal: true = no route in or out of the host. Only containers on this
+  # network (the backend) can talk to the database.
+  internal:
+    internal: true
+  # The backend also joins this normal bridge network so its port can be published.
+  edge:
 
 volumes:
+  # Named volume: survives "docker compose down". Only "down -v" deletes it.
   pgdata:

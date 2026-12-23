@@ -117,6 +117,9 @@ async function initSchema(pool) {
       quantity INTEGER NOT NULL,
       unit_price_cents INTEGER NOT NULL
     );
+    -- Added after the first release: safe to run on an existing volume.
+    -- UNIQUE guarantees one order per checkout attempt, even under concurrency.
+    ALTER TABLE orders ADD COLUMN IF NOT EXISTS idempotency_key TEXT UNIQUE;
   `);
   const { rows } = await pool.query("SELECT COUNT(*)::int AS n FROM menu_items");
   if (rows[0].n === 0) {

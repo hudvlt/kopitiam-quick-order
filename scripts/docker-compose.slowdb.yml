@@ -1,0 +1,3 @@
+services:
+  db:
+    command: sh -c "sleep 25 && exec docker-entrypoint.sh postgres"

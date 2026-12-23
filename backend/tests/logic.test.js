@@ -1,4 +1,14 @@
-const { calculateTotal, validateOrderInput, isSoldOut, parseId } = require("../src/logic");
+const {
+  calculateTotal,
+  validateOrderInput,
+  normalizeItems,
+  stockRejectionReason,
+  isSoldOut,
+  canTransition,
+  allowedNextStatuses,
+  isValidIdempotencyKey,
+  parseId,
+} = require("../src/logic");
 
 describe("calculateTotal", () => {
   test("sums price x quantity over every line", () => {
@@ -63,6 +73,80 @@ describe("validateOrderInput", () => {
   });
   test("rejects a missing body", () => {
     expect(validateOrderInput(undefined).length).toBeGreaterThan(0);
+  });
+  test("rejects a null line instead of crashing", () => {
+    expect(validateOrderInput({ ...ok, items: [null] })).toContainEqual(
+      expect.stringMatching(/items\[0\]/)
+    );
+  });
+  test("rejects more than 20 of one item split over several lines", () => {
+    const items = [
+      { menu_id: 1, quantity: 15 },
+      { menu_id: 1, quantity: 6 },
+    ];
+    expect(validateOrderInput({ ...ok, items })).toContainEqual(
+      expect.stringMatching(/total quantity for menu_id 1/)
+    );
+  });
+});
+
+describe("normalizeItems", () => {
+  test("merges repeated lines and sorts by menu id", () => {
+    expect(
+      normalizeItems([
+        { menu_id: 3, quantity: 1 },
+        { menu_id: 1, quantity: 2 },
+        { menu_id: 3, quantity: 2 },
+      ])
+    ).toEqual([
+      { menu_id: 1, quantity: 2 },
+      { menu_id: 3, quantity: 3 },
+    ]);
+  });
+});
+
+describe("stockRejectionReason", () => {
+  test.each([
+    [{ available: false, stock: 10 }, 1, "unavailable"],
+    [{ available: true, stock: 0 }, 1, "sold_out"],
+    [{ available: true, stock: 2 }, 3, "insufficient_stock"],
+    [{ available: true, stock: 2 }, 2, null],
+  ])("%p x%p -> %p", (item, quantity, expected) => {
+    expect(stockRejectionReason(item, quantity)).toBe(expected);
+  });
+});
+
+describe("order status workflow", () => {
+  test.each([
+    ["pending", "preparing"],
+    ["preparing", "ready"],
+    ["ready", "collected"],
+    ["pending", "cancelled"],
+  ])("allows %s -> %s", (from, to) => {
+    expect(canTransition(from, to)).toBe(true);
+  });
+  test.each([
+    ["preparing", "pending"],
+    ["pending", "ready"],
+    ["ready", "cancelled"],
+    ["collected", "pending"],
+    ["cancelled", "preparing"],
+    ["unknown", "ready"],
+  ])("refuses %s -> %s", (from, to) => {
+    expect(canTransition(from, to)).toBe(false);
+  });
+  test("finished orders cannot move any more", () => {
+    expect(allowedNextStatuses("collected")).toEqual([]);
+    expect(allowedNextStatuses("cancelled")).toEqual([]);
+  });
+});
+
+describe("isValidIdempotencyKey", () => {
+  test.each(["a1b2c3d4", "lq3k9x-4f8a_z", "x".repeat(100)])("accepts %p", (key) => {
+    expect(isValidIdempotencyKey(key)).toBe(true);
+  });
+  test.each(["short", "has space 123", "x".repeat(101), "", undefined])("rejects %p", (key) => {
+    expect(isValidIdempotencyKey(key)).toBe(false);
   });
 });
 

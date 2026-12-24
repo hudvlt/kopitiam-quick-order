@@ -24,49 +24,62 @@ The project is built around three DevOps practices: **source control** (GitHub, 
 14. [Known limitations](#known-limitations)
 15. [Team](#team)
 
+See also: [Verification log](docs/VERIFICATION.md) · [Live demo runbook](docs/DEMO.md)
+
 ## Architecture
 
 ```
-┌──────────────────┐    HTTP / JSON     ┌──────────────────────────────┐
-│  Mobile client   │ ─────────────────► │  Docker Compose stack        │
-│  (Expo / React   │                    │                              │
-│   Native)        │                    │  ┌────────────┐  ┌─────────┐ │
-└──────────────────┘                    │  │  backend   │─►│   db    │ │
-                                        │  │ Node.js    │  │ Postgres│ │
-                                        │  │ Express    │  │   16    │ │
-                                        │  └────────────┘  └────┬────┘ │
-                                        │   internal network    │      │
-                                        └───────────────────────┼──────┘
-                                                                ▼
-                                                      named volume: pgdata
+┌──────────────────┐   HTTP / JSON    ┌─────────────────── Docker Compose ───────────────────┐
+│  Mobile client   │ ───────────────► │  edge network (port 3000 published)                  │
+│  Expo / React    │                  │   ┌──────────────┐                                   │
+│  Native          │                  │   │   backend    │  Node.js 22, Express, non-root    │
+└──────────────────┘                  │   └──────┬───────┘                                   │
+                                      │  internal│network (internal: true, no host access)   │
+                                      │   ┌──────▼───────┐                                   │
+                                      │   │      db      │  PostgreSQL 16, pg_isready check  │
+                                      │   └──────┬───────┘                                   │
+                                      └──────────┼───────────────────────────────────────────┘
+                                                 ▼
+                                       named volume: pgdata
 ```
 
-- **Mobile client**: Expo (React Native) app talking to the REST API.
-- **Backend**: Node.js 20 + Express. Stock is decremented with a single atomic SQL `UPDATE ... WHERE stock >= quantity` inside a transaction, so two simultaneous orders for the last portion can never oversell.
-- **Database**: PostgreSQL 16, data stored in the named volume `pgdata`. The database port is **not** published to the host: only the backend can reach it, over the internal Compose network.
-- **Startup ordering**: the database has a healthcheck (`pg_isready`) and the backend waits for it with `depends_on: condition: service_healthy`. The backend also retries its connection on startup.
-- **Secrets**: no credential is stored in the repository. Configuration comes from environment variables (`.env` locally, GitHub Actions Secrets in CI).
+- **Mobile client**: Expo (React Native) app talking to the REST API. It sends an `Idempotency-Key` with each checkout so a retry can never create a duplicate order.
+- **Backend**: Node.js 22 + Express. Stock is decremented with a single atomic SQL `UPDATE ... WHERE stock >= quantity` inside a transaction, so two simultaneous orders for the last portion can never oversell. Rows are always locked in menu-id order, so concurrent orders cannot deadlock.
+- **Database**: PostgreSQL 16, data stored in the named volume `pgdata`. The database sits alone on an `internal` network with no published port: only the backend can reach it.
+- **Startup ordering**: the database has a healthcheck (`pg_isready`) and the backend waits for it with `depends_on: condition: service_healthy`. The backend also retries its connection on startup, and stops at once with a clear message on wrong credentials.
+- **Runtime resilience**: if the database goes down while the API runs, the API stays up, answers `503` with a JSON error (and `/health` turns unhealthy), then reconnects by itself when the database is back. No crash loop.
+- **Secrets**: no credential is stored in the repository. Configuration comes from environment variables (`.env` locally, GitHub Actions Secrets in CI) and is validated at startup and at the start of the pipeline.
 
 ## Repository layout
 
 ```
 .
-├── backend/                 # REST API (Node.js)
-│   ├── src/                 #   index.js (routes), db.js, logic.js
-│   ├── tests/               #   Jest unit tests
-│   ├── Dockerfile           #   multi-stage, Alpine, non-root
+├── backend/                    # REST API (Node.js)
+│   ├── src/                    #   index.js (startup), app.js (routes), db.js,
+│   │                           #   config.js (env validation), logic.js (business rules)
+│   ├── tests/                  #   Jest: business rules, config, HTTP error handling
+│   ├── Dockerfile              #   multi-stage, Alpine, non-root, healthcheck
 │   └── .dockerignore
-├── mobile/                  # Expo mobile app
+├── mobile/                     # Expo mobile app
 │   ├── App.js
 │   └── .env.example
 ├── scripts/
-│   ├── e2e.sh               # end-to-end API checks (used by CI)
-│   ├── scenario2.sh         # slow database startup test
-│   └── docker-compose.slowdb.yml
-├── evidence/                # proofs for the 4 verification scenarios
-├── .github/workflows/ci.yml # CI/CD pipeline
+│   ├── check-config.sh         # config validation (CI first job, also runs locally)
+│   ├── e2e.sh                  # end-to-end API checks incl. concurrent sold-out race
+│   ├── persistence-check.sh    # scenario 4: data survives down / up -d
+│   ├── db-outage-check.sh      # live fault: database stopped while the API runs
+│   ├── scenario2.sh            # scenario 2: slow database startup
+│   ├── docker-compose.slowdb.yml
+│   └── collect-evidence.sh     # re-runs every scenario and saves the output in evidence/
+├── evidence/                   # proofs for the verification scenarios
+├── docs/
+│   ├── VERIFICATION.md         # verification & troubleshooting log (4 scenarios)
+│   └── DEMO.md                 # live demo runbook and fault-injection playbook
+├── .github/
+│   ├── workflows/ci.yml        # CI/CD pipeline
+│   └── pull_request_template.md
 ├── docker-compose.yml
-├── .env.example             # documented configuration template
+├── .env.example                # documented configuration template
 └── README.md
 ```
 
@@ -76,7 +89,7 @@ The project is built around three DevOps practices: **source control** (GitHub, 
 |---|---|
 | Git and GitHub CLI (`gh`) | source control, Pull Requests |
 | Docker Desktop (Compose v2) | running the stack |
-| Node.js 20+ | running tests locally and the mobile app |
+| Node.js 22+ | running tests locally and the mobile app |
 | Expo Go on a phone, or Android Studio emulator | running the mobile app |
 
 ## Quick start
@@ -89,6 +102,7 @@ cd kopitiam-quick-order
 # 2. Create your local configuration (never committed)
 cp .env.example .env
 # Edit .env and set a real value for POSTGRES_PASSWORD
+./scripts/check-config.sh --env-file .env   # same check as the first CI job
 
 # 3. Start the stack (database + API)
 docker compose up -d --build
@@ -110,11 +124,11 @@ Copy `.env.example` to `.env`. The `.env` file is listed in `.gitignore` and mus
 | `POSTGRES_USER` | Database user | `kopitiam` |
 | `POSTGRES_PASSWORD` | Database password (**required**, choose your own) | `change_me` |
 | `POSTGRES_DB` | Database name | `kopitiam` |
-| `DB_HOST` | Database host (service name inside Compose) | `db` |
-| `DB_PORT` | Database port | `5432` |
+| `DB_HOST` | Database host. Compose always sets `db`; only used when running the API outside Docker | `db` |
+| `DB_PORT` | Database port (same remark) | `5432` |
 | `API_PORT` | Port the API listens on | `3000` |
 
-`docker-compose.yml` fails immediately with a clear message if `POSTGRES_USER`, `POSTGRES_PASSWORD` or `POSTGRES_DB` is missing.
+`docker-compose.yml` fails immediately with a clear message if `POSTGRES_USER`, `POSTGRES_PASSWORD` or `POSTGRES_DB` is missing. The API itself also validates its configuration at startup (`backend/src/config.js`) and lists every missing or malformed variable before exiting.
 
 Mobile configuration (`mobile/.env`, also ignored by Git; template in `mobile/.env.example`):
 
@@ -137,46 +151,60 @@ In CI, the same database values come from the repository secrets `POSTGRES_USER`
 | Restart | `docker compose up -d` |
 | Stop and **delete all data** | `docker compose down -v` |
 | Validate the resolved config | `docker compose config` |
+| Check `.env` like CI does | `./scripts/check-config.sh --env-file .env` |
+| Simulate a database outage | `docker compose stop db` then `docker compose start db` |
 
 > Data lives in the named volume `pgdata`. `docker compose down` followed by `docker compose up -d` keeps every menu item and order. Only `docker compose down -v` removes the volume.
 
 ## API reference
 
-Base URL: `http://localhost:3000`. Prices are in cents (`450` = RM 4.50).
+Base URL: `http://localhost:3000`. Prices are in cents (`450` = RM 4.50). Every error is returned as JSON.
 
 | Method | Path | Description |
 |---|---|---|
-| GET | `/health` | Liveness and database connectivity (`200` or `503`) |
+| GET | `/health` | Liveness and database connectivity: `200 {"status":"ok"}` or `503 {"database":"down"}` |
 | GET | `/menu` | List menu items with price, stock and availability |
-| PATCH | `/menu/:id/availability` | Body `{"available": true\|false}`, marks an item sold out or back |
+| PATCH | `/menu/:id/availability` | Body `{"available": true\|false}`, marks an item off the menu or back on |
 | PATCH | `/menu/:id/stock` | Body `{"stock": 10}`, sets the remaining portions |
-| POST | `/orders` | Create an order |
-| GET | `/orders` | List all orders |
+| POST | `/orders` | Create an order (optional header `Idempotency-Key`) |
+| GET | `/orders` | List all orders with their lines |
 | GET | `/orders/:id` | One order with its lines |
 | PATCH | `/orders/:id/status` | Body `{"status": "preparing"}` |
-
-Order statuses: `pending`, `preparing`, `ready`, `collected`, `cancelled`.
 
 Create an order:
 
 ```bash
 curl -X POST http://localhost:3000/orders \
   -H "Content-Type: application/json" \
+  -H "Idempotency-Key: checkout-7f3a9c21" \
   -d '{"items":[{"menu_id":1,"quantity":2}],"pickup_time":"10:45"}'
 ```
 
-Business rules and error responses:
+Business rules and responses for `POST /orders`:
 
 | Case | Response |
 |---|---|
-| Valid order | `201` with the order and its computed total |
-| Item sold out, unavailable, or not enough stock | `409` (nothing is deducted, the whole order is rolled back) |
-| Quantity not an integer between 1 and 20, empty item list, or pickup time not `HH:MM` | `400` with a list of errors |
-| Unknown item, order or status value | `404` or `400` |
+| Valid order | `201` with the order, its lines and the computed total |
+| Same `Idempotency-Key` sent again (double tap, retry after a network error) | `200` with the **existing** order and header `Idempotent-Replayed: true`; no stock is taken twice |
+| Item sold out, marked unavailable, or not enough stock | `409` with `reason` (`sold_out`, `unavailable`, `insufficient_stock`) and `available_stock`; nothing is deducted, the whole order is rolled back |
+| Unknown menu item | `404` |
+| Quantity not an integer between 1 and 20 (per item, also across repeated lines), empty item list, or pickup time not `HH:MM` | `400` with a list of errors |
+| Malformed JSON, non-numeric id | `400` |
+| Database unavailable | `503`, retry later |
+
+Order status workflow (`PATCH /orders/:id/status`):
+
+```
+pending ──► preparing ──► ready ──► collected
+   │
+   └──► cancelled   (only while pending: the portions go back to stock)
+```
+
+Any other move (for example `collected` back to `pending`) returns `409` with the list of `allowed` next statuses. Sending the current status again is a harmless no-op.
 
 ## Mobile app
 
-The app lets customers browse the menu, order with a pickup time and track orders. A **operator mode** switch lets staff toggle item availability and advance order statuses. It shows clear error states: sold-out items, invalid input and an unreachable server. Data refreshes automatically every 5 seconds.
+The app lets customers browse the menu, order with a pickup time (with +15 / +30 min shortcuts) and track their orders. An **operator mode** switch lets staff take items off the menu and move orders through the kitchen workflow; order cards show their lines (`2× Kopi O · 1× Teh Tarik`). It shows clear error states: sold out, only N left, not available, invalid input, server unreachable and database temporarily unavailable. When stock runs out while a customer is choosing, the cart shrinks to what is left. Data refreshes automatically every 5 seconds.
 
 Set the API address **as seen from the device** in `mobile/.env`:
 
@@ -198,7 +226,11 @@ Port `8082` is used because Docker Desktop can occupy the default port `8081`. R
 
 ## Tests
 
-Unit tests cover the food-and-beverage business logic: order total calculation, sold-out item rejection, and invalid quantity or pickup time handling.
+Unit tests (Jest, no database needed):
+
+- `tests/logic.test.js`: order total, sold-out and insufficient-stock rejection, quantity and pickup time validation, repeated lines, status workflow, idempotency keys
+- `tests/config.test.js`: missing or malformed environment variables
+- `tests/app.test.js`: HTTP behaviour with a fake database (400 on bad input or ids, 409 on sold out or forbidden status change, 503 when the database is down, idempotent replay)
 
 ```bash
 cd backend
@@ -207,26 +239,28 @@ npm run lint
 npm test
 ```
 
-End-to-end API checks run against a live stack (health, menu, last-portion order accepted, second order rejected with `409`, invalid input rejected with `400`, stock never negative):
+Checks against a live stack (all run in CI, in this order):
 
 ```bash
-docker compose up -d --build
-./scripts/e2e.sh
+docker compose up -d --build --wait
+./scripts/e2e.sh                # 42 API checks incl. concurrent sold-out race and duplicate protection
+./scripts/persistence-check.sh  # scenario 4: down / up -d keeps every menu item and order
+./scripts/db-outage-check.sh    # database stopped: API stays up, answers 503, recovers
 ```
 
-> `e2e.sh` sets the stock of item 1 to one portion and consumes it, so it modifies your local data. Use `docker compose down -v` to reset to the seed data.
+> These scripts change stock levels and add orders. Use `docker compose down -v` to reset to the seed data. `./scripts/collect-evidence.sh` runs everything from a clean stack and saves the outputs in `evidence/`.
 
 ## CI/CD pipeline
 
-Defined in `.github/workflows/ci.yml`, triggered on every Pull Request and every push to `main`. Workflow permissions default to `contents: read`; only the publish job gets `packages: write`.
+Defined in `.github/workflows/ci.yml`, triggered on every Pull Request, every push to `main`, and manually from the Actions tab. Workflow permissions default to `contents: read`; only the publish job gets `packages: write`.
 
 | Job | Runs on | What it does |
 |---|---|---|
-| `validate-config` | PR and `main` | Fails fast with a clear error if a required secret is missing or malformed |
+| `validate-config` | PR and `main` | Runs `scripts/check-config.sh`: fails in seconds with a clear error if a required secret is missing or malformed; nothing else starts |
 | `lint-and-test` | PR and `main` | ESLint and Jest unit tests |
-| `integration` | PR and `main` | Builds the image, starts the Compose stack, waits for healthy, runs `scripts/e2e.sh` against the live database, prints logs on failure, tears down |
-| `mobile-build` | PR and `main` | Bundles the Android app with `expo export` and uploads it as the artifact `mobile-android-bundle-<sha>` |
-| `publish-image` | `main` only | Pushes the backend image to GitHub Container Registry |
+| `integration` | PR and `main` | Builds the image, starts the Compose stack, waits for healthy, runs `e2e.sh`, `persistence-check.sh` and `db-outage-check.sh` against the live database, uploads the container logs as an artifact, tears down |
+| `mobile-build` | PR and `main` | Bundles the Android app with `expo export`, checks the bundle exists and uploads it as the artifact `mobile-android-bundle-<sha>` |
+| `publish-image` | `main` only | Pushes the backend image to GitHub Container Registry and lists the tags in the run summary |
 
 Published image: `ghcr.io/hudvlt/kopitiam-quick-order/backend`
 
@@ -235,6 +269,8 @@ Tags: `sha-<commit>` (immutable reference), `build-<run number>` and `latest`.
 ```bash
 docker pull ghcr.io/hudvlt/kopitiam-quick-order/backend:sha-<commit>
 ```
+
+**Simulating a bad configuration (scenario 3).** Actions → CI → *Run workflow* → `simulate_config_fault` = `missing-password` or `malformed-db-name`. The run stops at `validate-config` within seconds with an explicit error, and no later job starts. Secrets are not touched.
 
 ## Git workflow
 
@@ -246,19 +282,19 @@ docker pull ghcr.io/hudvlt/kopitiam-quick-order/backend:sha-<commit>
 
 ## Verification scenarios
 
-The four required failure scenarios, with proofs stored in `evidence/`.
+The full log, with commands, expected output and proof for each case, is in **[docs/VERIFICATION.md](docs/VERIFICATION.md)**.
 
-| # | Scenario | Expected behavior | Proof |
+| # | Scenario | Expected behavior | Automated in CI |
 |---|---|---|---|
-| 1 | Sold-out race condition | Two orders for the last nasi lemak: first accepted, second rejected with `409`, stock stays at 0 | `evidence/scenario1-race.txt` |
-| 2 | Database startup delay | Backend waits for the database healthcheck, no crash loop | `evidence/scenario2-startup.txt` |
-| 3 | Bad environment variable in CI | Pipeline fails at `validate-config` within seconds with a clear message, later jobs do not start | `evidence/scenario3-ci-failure.txt` and the failed CI run link |
-| 4 | Container restart persistence | Menu and orders identical after `docker compose down` then `up -d` | `evidence/before-*.json`, `evidence/after-*.json`, `evidence/scenario4-persistence.txt` |
+| 1 | Sold-out race condition | Two simultaneous orders for the last nasi lemak: exactly one `201`, one `409`, stock stays at 0 | `integration` → `e2e.sh` step 3 |
+| 2 | Database startup delay | Backend waits for the database healthcheck, no crash loop | `--wait` + healthchecks; reproduce with `scripts/scenario2.sh` |
+| 3 | Bad environment variable in CI | Pipeline fails at `validate-config` within seconds with a clear message, later jobs do not start | manual run with `simulate_config_fault` |
+| 4 | Container restart persistence | Menu and orders identical after `docker compose down` then `up -d` | `integration` → `persistence-check.sh` |
 
-Reproduce scenario 2 locally:
+Regenerate the local proofs in one go:
 
 ```bash
-./scripts/scenario2.sh
+./scripts/collect-evidence.sh
 ```
 
 ## Troubleshooting
@@ -266,7 +302,8 @@ Reproduce scenario 2 locally:
 | Symptom | Likely cause and fix |
 |---|---|
 | `required variable POSTGRES_PASSWORD is missing` | `.env` is missing or incomplete: `cp .env.example .env` and fill it in |
-| Backend keeps restarting | Check `docker compose logs backend`; usually wrong database variables |
+| Backend keeps restarting | `docker compose logs backend`. The API prints the exact cause: `[config] ... is missing`, `[db] cannot start: password authentication failed`, `database does not exist` |
+| `/health` returns `503`, app shows "temporarily unavailable" | The database is down: `docker compose ps -a` shows `db` exited or unhealthy. `docker compose start db`; the API reconnects by itself within seconds |
 | `docker compose ps` shows `db` unhealthy | `docker compose logs db`; if you changed `POSTGRES_PASSWORD` after the first start, the old volume still holds the old password: `docker compose down -v` (deletes data) |
 | Mobile app shows "Serveur injoignable" | Wrong `EXPO_PUBLIC_API_URL` for your device, API not running, or firewall blocking port 3000. Restart Expo with `--clear` |
 | Port `3000` already in use | Change `API_PORT` in `.env` |
@@ -281,12 +318,16 @@ docker compose logs --tail=100
 docker compose exec backend env | grep -E "DB_|POSTGRES"
 docker compose config
 docker compose up -d --force-recreate backend
+curl -s localhost:3000/health
 ```
+
+The step-by-step playbook for the faults an instructor may inject is in [docs/DEMO.md](docs/DEMO.md#fault-injection-playbook).
 
 ## Known limitations
 
 - No authentication: operator mode is a simple switch in the app and the API endpoints are open. A real deployment needs user accounts and role checks.
-- Cancelling an order does not return the portions to stock.
+- Orders can only be cancelled while `pending`; there is no refund flow once the kitchen has started.
+- Pickup times are validated as `HH:MM` but not checked against the current time or opening hours.
 - Payment is not implemented: orders are paid at pickup.
 - Order status updates are fetched by polling every 5 seconds, not pushed in real time.
 - The CI mobile job produces a JavaScript bundle (`expo export`), not an installable APK or store build.
@@ -297,7 +338,7 @@ docker compose up -d --force-recreate backend
 
 | Member | Role | Main contributions |
 |---|---|---|
-| _Name 1_ | _e.g. Backend_ | _API, business logic, unit tests_ |
-| _Name 2_ | _e.g. DevOps_ | _Dockerfile, Compose, CI pipeline_ |
-| _Name 3_ | _e.g. Mobile_ | _Expo app, mobile build job_ |
-| _Name 4_ | _e.g. Documentation and QA_ | _README, verification scenarios, demo_ |
+| Hugo Devalet | Backend & DevOps foundations | Project structure, REST API and first unit tests, multi-stage Dockerfile, Compose stack with healthchecks and volume, CI pipeline with GHCR publishing, first version of the Expo app and mobile build job, README, evidence for scenarios 1, 2 and 4 |
+| Estelle Coudon | Reliability, QA & documentation | API resilience (database outage, config validation, graceful shutdown), peak-hour order rules (duplicate protection, status workflow, stock returned on cancel), internal network and Node 22 image, concurrent race / persistence / outage checks in CI, manual fault-injection run, mobile app v2, verification log and demo runbook, PR reviews |
+
+Both members present the live demo: Hugo walks through the architecture, Docker and the pipeline; Estelle runs the mobile ordering flow and the fault-injection diagnosis (see [docs/DEMO.md](docs/DEMO.md)).

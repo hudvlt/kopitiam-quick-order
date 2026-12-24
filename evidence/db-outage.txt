@@ -1,0 +1,30 @@
+# Live fault - database container stopped (scripts/db-outage-check.sh)
+# Recorded 2026-12-25 04:56:10 +0800 | Darwin arm64 | Docker version 29.10.1, build c48360f | Compose 5.8.1
+# Commit bae90dc
+
+== 1. Normal operation
+  GET /health -> 200 {"status":"ok","database":"up"}
+  backend: running, restarts=0, health=healthy
+== 2. docker compose stop db
+ Container kopitiam-quick-order-db-1 Stopping 
+ Container kopitiam-quick-order-db-1 Stopped 
+== 3. API while the database is down
+  GET /health -> 503 {"status":"degraded","database":"down","error":"getaddrinfo ENOTFOUND db"}
+  POST /orders -> 503 {"error":"Database unavailable, please retry in a few seconds"}
+  backend: running, restarts=0, health=healthy
+  API process still running, no restart
+== 4. docker compose start db
+ Container kopitiam-quick-order-db-1 Starting 
+ Container kopitiam-quick-order-db-1 Started 
+  GET /health -> 200 {"status":"ok","database":"up"} (after ~4 s)
+  POST /orders -> 201
+== 5. Backend log during the outage
+  [db] database is ready
+  [api] listening on port 3000
+  [db] lost an idle connection to the database: terminating connection due to administrator command
+  2026-12-24T20:56:14.556Z GET /health -> 503 (80 ms)
+  [db] POST /orders failed, database unavailable: getaddrinfo ENOTFOUND db
+  2026-12-24T20:56:14.613Z POST /orders -> 503 (31 ms)
+  2026-12-24T20:56:15.205Z GET /health -> 503 (4 ms)
+  2026-12-24T20:56:17.313Z POST /orders -> 201 (12 ms)
+Outage check passed: API stayed up, reported 503, recovered without a restart

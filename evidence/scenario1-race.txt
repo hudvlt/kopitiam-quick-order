@@ -1,1 +1,58 @@
-{"id":2,"pickup_time":"10:50","status":"pending","total_cents":450,"created_at":"2026-12-16T05:03:48.177Z"}{"error":"Item sold out or insufficient stock","menu_id":1}[{"id":1,"name":"Nasi Lemak","price_cents":450,"stock":0,"available":true},{"id":2,"name":"Teh Tarik","price_cents":250,"stock":50,"available":true},{"id":3,"name":"Roti Canai","price_cents":200,"stock":30,"available":true},{"id":4,"name":"Kopi O","price_cents":180,"stock":50,"available":true}]
+# Scenario 1 - sold-out race condition (scripts/e2e.sh)
+# Recorded 2026-12-25 04:55:53 +0800 | Darwin arm64 | Docker version 29.10.1, build c48360f | Compose 5.8.1
+# Commit bae90dc
+
+== 1. Health and menu
+  ok  GET /health -> HTTP 200
+  ok  database status: up
+  ok  GET /menu -> HTTP 200
+  ok  menu contains Nasi Lemak: true
+== 2. Invalid input is rejected
+  ok  quantity 0 and pickup 99:99 -> HTTP 400
+  ok  number of validation errors: 2
+  ok  malformed JSON -> HTTP 400
+  ok  quantity above 20 -> HTTP 400
+  ok  non-numeric id -> HTTP 400
+  ok  unknown menu item -> HTTP 404
+== 3. Sold-out race: two simultaneous orders for the last Nasi Lemak
+  ok  Nasi Lemak stock before: 1
+  ok  orders accepted (201): 1
+  ok  orders rejected (409): 1
+  rejected order response: {"error":"Nasi Lemak is sold out","reason":"sold_out","menu_id":1,"name":"Nasi Lemak","available_stock":0}
+  ok  rejection reason: sold_out
+  ok  Nasi Lemak stock after (never negative): 0
+  ok  late order for a sold-out item -> HTTP 409
+== 4. Peak-hour burst: 20 simultaneous orders for 5 Roti Canai
+  ok  orders accepted (201): 5
+  ok  orders rejected (409): 15
+  ok  Roti Canai stock after: 0
+== 5. Operator marks an item unavailable
+  ok  mark Teh Tarik unavailable -> HTTP 200
+  ok  order an unavailable item -> HTTP 409
+  ok  rejection reason: unavailable
+  ok  mark Teh Tarik available again -> HTTP 200
+  ok  order it again -> HTTP 201
+== 6. Duplicate protection: the same checkout sent 5 times at once
+  ok  orders created (201): 1
+  ok  replays of the same order (200): 4
+  ok  distinct order ids returned: 1
+  ok  Kopi O stock (decremented once): 48
+== 7. Order total
+  ok  order 2 Kopi O + 1 Teh Tarik -> HTTP 201
+  ok  total in cents: 610
+  ok  order lines: 2
+== 8. Status workflow
+  ok  pending -> preparing -> HTTP 200
+  ok  preparing -> pending (backwards) -> HTTP 409
+  ok  preparing -> ready -> HTTP 200
+  ok  ready -> collected -> HTTP 200
+  ok  collected -> cancelled -> HTTP 409
+  ok  GET /orders/9 -> HTTP 200
+  ok  final status: collected
+== 9. Cancelling a pending order gives the portions back
+  ok  order 3 Kopi O -> HTTP 201
+  ok  Kopi O stock after ordering: 43
+  ok  pending -> cancelled -> HTTP 200
+  ok  Kopi O stock after cancelling: 46
+
+All 42 end-to-end checks passed

@@ -1,0 +1,7 @@
+# Scenario 3 - local run of scripts/check-config.sh with POSTGRES_PASSWORD removed
+# Recorded 2026-12-25 04:56:17 +0800 | Darwin arm64 | Docker version 29.10.1, build c48360f | Compose 5.8.1
+# Commit bae90dc
+
+ERROR [Missing configuration] POSTGRES_PASSWORD is not set. Locally: add it to .env. In CI: Settings > Secrets and variables > Actions.
+Configuration check failed with 1 error(s): stopping here, nothing was built or deployed.
+(exit code 1: pipeline would stop here)

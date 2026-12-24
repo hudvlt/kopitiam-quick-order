@@ -1,2 +1,48 @@
-MENU IDENTIQUE
-COMMANDES IDENTIQUES
+# Scenario 4 - container restart persistence (scripts/persistence-check.sh)
+# Recorded 2026-12-25 04:55:56 +0800 | Darwin arm64 | Docker version 29.10.1, build c48360f | Compose 5.8.1
+# Commit bae90dc
+
+== 1. Snapshot before restart
+  before: 4 menu items, 10 orders
+== 2. docker compose down (containers removed, volume kept)
+ Container kopitiam-quick-order-backend-1 Stopping 
+ Container kopitiam-quick-order-backend-1 Stopped 
+ Container kopitiam-quick-order-backend-1 Removing 
+ Container kopitiam-quick-order-backend-1 Removed 
+ Container kopitiam-quick-order-db-1 Stopping 
+ Container kopitiam-quick-order-db-1 Stopped 
+ Container kopitiam-quick-order-db-1 Removing 
+ Container kopitiam-quick-order-db-1 Removed 
+ Network kopitiam-quick-order_edge Removing 
+ Network kopitiam-quick-order_internal Removing 
+ Network kopitiam-quick-order_edge Removed 
+ Network kopitiam-quick-order_internal Removed 
+volume still present: kopitiam-quick-order_pgdata
+== 3. docker compose up -d
+ Network kopitiam-quick-order_internal Creating 
+ Network kopitiam-quick-order_edge Creating 
+ Network kopitiam-quick-order_internal Created 
+ Container kopitiam-quick-order-db-1 Creating 
+ Network kopitiam-quick-order_edge Created 
+ Container kopitiam-quick-order-db-1 Created 
+ Container kopitiam-quick-order-backend-1 Creating 
+ Container kopitiam-quick-order-backend-1 Created 
+ Container kopitiam-quick-order-db-1 Starting 
+ Container kopitiam-quick-order-db-1 Started 
+ Container kopitiam-quick-order-db-1 Waiting 
+ Container kopitiam-quick-order-db-1 Healthy 
+ Container kopitiam-quick-order-backend-1 Starting 
+ Container kopitiam-quick-order-backend-1 Started 
+ Container kopitiam-quick-order-backend-1 Waiting 
+ Container kopitiam-quick-order-db-1 Waiting 
+ Container kopitiam-quick-order-db-1 Healthy 
+ Container kopitiam-quick-order-backend-1 Healthy 
+NAME                             IMAGE                COMMAND                  SERVICE   CREATED          STATUS                    PORTS
+kopitiam-quick-order-backend-1   kopitiam-api:local   "docker-entrypoint.s…"   backend   12 seconds ago   Up 5 seconds (healthy)    0.0.0.0:3000->3000/tcp, [::]:3000->3000/tcp
+kopitiam-quick-order-db-1        postgres:16-alpine   "docker-entrypoint.s…"   db        12 seconds ago   Up 11 seconds (healthy)   5432/tcp
+== 4. Snapshot after restart
+  after: 4 menu items, 10 orders
+== 5. Compare
+  menu: identical
+  orders: identical
+Persistence check passed: no data lost across docker compose down / up -d

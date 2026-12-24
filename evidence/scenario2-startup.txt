@@ -1,20 +1,24 @@
+# Scenario 2 - database startup delay (scripts/scenario2.sh)
+# Recorded 2026-12-25 04:56:18 +0800 | Darwin arm64 | Docker version 29.10.1, build c48360f | Compose 5.8.1
+# Commit bae90dc
+
 == Scénario 2 : base volontairement lente (25 s)
-Wed Dec 23 17:24:05 +08 2026
+Fri Dec 25 04:56:18 +08 2026
 
 == T+10s : la base démarre, l'API ne doit PAS encore tourner
 NAME                             IMAGE                COMMAND                  SERVICE   CREATED         STATUS                            PORTS
-kopitiam-quick-order-backend-1   kopitiam-api:local   "docker-entrypoint.s…"   backend   6 seconds ago   Created                           
-kopitiam-quick-order-db-1        postgres:16-alpine   "docker-entrypoint.s…"   db        6 seconds ago   Up 6 seconds (health: starting)   5432/tcp
+kopitiam-quick-order-backend-1   kopitiam-api:local   "docker-entrypoint.s…"   backend   8 seconds ago   Created                           
+kopitiam-quick-order-db-1        postgres:16-alpine   "docker-entrypoint.s…"   db        8 seconds ago   Up 7 seconds (health: starting)   5432/tcp
 -- logs db :
 
 == T+40s : la base est healthy, l'API a démarré ensuite
 NAME                             IMAGE                COMMAND                  SERVICE   CREATED          STATUS                    PORTS
-kopitiam-quick-order-backend-1   kopitiam-api:local   "docker-entrypoint.s…"   backend   37 seconds ago   Up 6 seconds (healthy)    0.0.0.0:3000->3000/tcp, [::]:3000->3000/tcp
-kopitiam-quick-order-db-1        postgres:16-alpine   "docker-entrypoint.s…"   db        37 seconds ago   Up 36 seconds (healthy)   5432/tcp
+kopitiam-quick-order-backend-1   kopitiam-api:local   "docker-entrypoint.s…"   backend   38 seconds ago   Up 7 seconds (healthy)    0.0.0.0:3000->3000/tcp, [::]:3000->3000/tcp
+kopitiam-quick-order-db-1        postgres:16-alpine   "docker-entrypoint.s…"   db        38 seconds ago   Up 37 seconds (healthy)   5432/tcp
 -- logs backend :
-backend-1  | Database is ready
-backend-1  | API listening on port 3000
+backend-1  | [db] database is ready
+backend-1  | [api] listening on port 3000
 -- nombre de redémarrages du backend (0 = pas de boucle de crash) :
 0
 -- health :
-{"status":"ok"}
+{"status":"ok","database":"up"}

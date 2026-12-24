@@ -27,4 +27,10 @@ function isSoldOut(item, quantity) {
   return !item.available || item.stock < quantity;
 }
 
-module.exports = { calculateTotal, validateOrderInput, isSoldOut };
+// Route ids arrive as strings ("12", "abc", "1.5"). Returns a positive integer or null.
+function parseId(raw) {
+  if (typeof raw !== "string" || !/^[1-9]\d{0,8}$/.test(raw)) return null;
+  return Number(raw);
+}
+
+module.exports = { calculateTotal, validateOrderInput, isSoldOut, parseId };

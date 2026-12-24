@@ -1,30 +1,100 @@
 const { Pool } = require("pg");
 
-const pool = new Pool({
-  host: process.env.DB_HOST,
-  port: Number(process.env.DB_PORT || 5432),
-  user: process.env.POSTGRES_USER,
-  password: process.env.POSTGRES_PASSWORD,
-  database: process.env.POSTGRES_DB,
-});
+// Postgres errors that retrying will never fix: stop at once with a clear hint.
+const FATAL_CODES = {
+  "28P01": "password authentication failed, check POSTGRES_USER and POSTGRES_PASSWORD",
+  "28000": "the database rejected the connection, check POSTGRES_USER",
+  "3D000": "the database does not exist, check POSTGRES_DB",
+};
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Errors meaning "the database is down or unreachable right now".
+const UNAVAILABLE_CODES = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ETIMEDOUT",
+  "EHOSTUNREACH",
+  "57P01", // admin_shutdown (database stopped)
+  "57P02", // crash_shutdown
+  "57P03", // cannot_connect_now (database starting up)
+  "53300", // too_many_connections
+]);
 
-async function waitForDb(retries = 30, delayMs = 2000) {
-  for (let i = 1; i <= retries; i++) {
+function isDatabaseUnavailable(err) {
+  if (!err) return false;
+  if (UNAVAILABLE_CODES.has(err.code)) return true;
+  if (typeof err.code === "string" && err.code.startsWith("08")) return true; // connection_exception class
+  return /Connection terminated|timeout exceeded when trying to connect|connection error/i.test(
+    err.message || ""
+  );
+}
+
+function createPool(dbConfig) {
+  const pool = new Pool({
+    ...dbConfig,
+    max: 10,
+    connectionTimeoutMillis: 5000,
+    idleTimeoutMillis: 10000,
+  });
+  // Without this listener, an idle connection dropped by the database (container
+  // stopped, network cut) raises an unhandled 'error' event that kills the API.
+  // With it, the API stays up, /health reports 503 and it reconnects by itself.
+  pool.on("error", (err) => {
+    console.error(`[db] lost an idle connection to the database: ${err.message}`);
+  });
+  return pool;
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function waitForDb(pool, { retries = 30, delayMs = 2000 } = {}) {
+  for (let attempt = 1; attempt <= retries; attempt++) {
     try {
       await pool.query("SELECT 1");
-      console.log("Database is ready");
+      console.log("[db] database is ready");
       return;
     } catch (err) {
-      console.log(`Waiting for database (${i}/${retries}): ${err.message}`);
+      if (FATAL_CODES[err.code]) {
+        throw new Error(`[db] cannot start: ${FATAL_CODES[err.code]} (${err.message})`, {
+          cause: err,
+        });
+      }
+      console.log(`[db] waiting for database (${attempt}/${retries}): ${err.message}`);
       await sleep(delayMs);
     }
   }
-  throw new Error("Database not reachable");
+  throw new Error(`[db] database still unreachable after ${retries} attempts`);
 }
 
-async function initSchema() {
+// Runs fn(client) inside BEGIN/COMMIT. Any thrown error rolls the whole
+// transaction back, so a rejected order never leaves stock half-decremented.
+async function withTransaction(pool, fn) {
+  const client = await pool.connect();
+  let connectionError;
+  // A checked-out client that loses its connection between two queries emits
+  // 'error'; listen for it so it cannot crash the process.
+  const onError = (err) => {
+    connectionError = err;
+  };
+  client.on("error", onError);
+  try {
+    await client.query("BEGIN");
+    const result = await fn(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    if (isDatabaseUnavailable(err)) connectionError = connectionError || err;
+    throw err;
+  } finally {
+    client.removeListener("error", onError);
+    // Passing an error tells the pool to discard this connection instead of reusing it.
+    client.release(connectionError);
+  }
+}
+
+async function initSchema(pool) {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS menu_items (
       id SERIAL PRIMARY KEY,
@@ -57,7 +127,8 @@ async function initSchema() {
         ('Roti Canai', 200, 30),
         ('Kopi O', 180, 50)
     `);
+    console.log("[db] seeded the default menu");
   }
 }
 
-module.exports = { pool, waitForDb, initSchema };
+module.exports = { createPool, waitForDb, withTransaction, initSchema, isDatabaseUnavailable };

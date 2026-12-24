@@ -81,6 +81,70 @@ describe("POST /orders input validation", () => {
   });
 });
 
+// Fake checked-out client: answers each SQL statement with the first matching rule.
+function fakeClient(rules) {
+  const query = jest.fn(async (sql) => {
+    for (const [pattern, result] of rules) if (pattern.test(sql)) return result;
+    return { rowCount: 0, rows: [] };
+  });
+  return { query, on: jest.fn(), removeListener: jest.fn(), release: jest.fn() };
+}
+
+describe("order rules with a fake transaction", () => {
+  test("refuses to move a collected order back to pending (409) and rolls back", async () => {
+    const client = fakeClient([[/SELECT status FROM orders/, { rowCount: 1, rows: [{ status: "collected" }] }]]);
+    const { app } = makeApp({ connect: jest.fn().mockResolvedValue(client) });
+    const res = await request(app).patch("/orders/7/status").send({ status: "pending" });
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ status: "collected", allowed: [] });
+    expect(client.query).toHaveBeenCalledWith("ROLLBACK");
+    expect(client.release).toHaveBeenCalled();
+  });
+
+  test("a repeated Idempotency-Key returns the existing order instead of a duplicate", async () => {
+    const existing = { id: 12, status: "pending", total_cents: 450, items: [] };
+    const client = fakeClient([
+      [/idempotency_key = \$1/, { rowCount: 1, rows: [{ id: 12 }] }],
+      [/FROM orders o/, { rowCount: 1, rows: [existing] }],
+    ]);
+    const { app } = makeApp({ connect: jest.fn().mockResolvedValue(client) });
+    const res = await request(app)
+      .post("/orders")
+      .set("Idempotency-Key", "checkout-123456")
+      .send({ items: [{ menu_id: 1, quantity: 1 }], pickup_time: "10:45" });
+    expect(res.status).toBe(200);
+    expect(res.headers["idempotent-replayed"]).toBe("true");
+    expect(res.body.id).toBe(12);
+    const sql = client.query.mock.calls.map(([q]) => q).join("\n");
+    expect(sql).not.toMatch(/UPDATE menu_items/);
+    expect(sql).not.toMatch(/INSERT INTO orders/);
+  });
+
+  test("a sold-out item is rejected with 409 and a clear reason", async () => {
+    const client = fakeClient([
+      [/UPDATE menu_items SET stock = stock -/, { rowCount: 0, rows: [] }],
+      [/SELECT id, name, stock, available/, { rowCount: 1, rows: [{ id: 1, name: "Nasi Lemak", stock: 0, available: true }] }],
+    ]);
+    const { app } = makeApp({ connect: jest.fn().mockResolvedValue(client) });
+    const res = await request(app)
+      .post("/orders")
+      .send({ items: [{ menu_id: 1, quantity: 1 }], pickup_time: "10:45" });
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ reason: "sold_out", error: "Nasi Lemak is sold out", available_stock: 0 });
+    expect(client.query).toHaveBeenCalledWith("ROLLBACK");
+  });
+
+  test("rejects a malformed Idempotency-Key", async () => {
+    const { app, pool } = makeApp();
+    const res = await request(app)
+      .post("/orders")
+      .set("Idempotency-Key", "bad key!")
+      .send({ items: [{ menu_id: 1, quantity: 1 }], pickup_time: "10:45" });
+    expect(res.status).toBe(400);
+    expect(pool.connect).not.toHaveBeenCalled();
+  });
+});
+
 describe("route parameters and payloads", () => {
   test.each([
     ["patch", "/menu/abc/availability", { available: false }],
